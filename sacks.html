@@ -141,6 +141,7 @@ $('save').onclick=async()=>{
     if (busy && tray.length<2) { say('Still reading your photos. One second.'); return; }
     const c=country(), front=tray[0]||null, back=tray[1]||null;
     if (!front && !back) { say('Add at least one photo first.'); return; }
+    if (!c && [front,back].some(i=>i&&(reads[i]||{}).wait)) { say('Still reading the sack. One second, or pick the country yourself.'); return; }
     if (!c) { say('Pick a country, or "No country shown".'); sel.focus(); return; }
     for (const q of ['qa','qb']) if (!/^\d{0,5}$/.test($(q).value.trim())) { say('Quantity must be a whole number.'); $(q).focus(); return; }
     say(''); const n=nextNum(prefix(c)), j={ id:uid(), code:prefix(c)+n, want:n, country:c, size, desc:$('desc').value.trim(), qtyA:$('qa').value.trim(), qtyB:$('qb').value.trim(), at:new Date().toISOString(), front, back, styleDone:false, tries:0, err:'' };
