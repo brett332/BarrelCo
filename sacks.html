@@ -184,7 +184,7 @@ async function run(){
   try{ if(navigator.locks) await navigator.locks.request('sacks-upload',work); else await work(); } finally { running=false; state=''; drawBar(); if(again){ again=false; run(); } }
 }
 function drawBar(){ const bar=$('bar'), left=jobs.reduce((n,j)=>n+(j.front?1:0)+(j.back?1:0),0), bad=jobs.filter(j=>j.fatal), wait=jobs.filter(j=>!j.fatal&&j.err); bar.className=''; $('retry').hidden=true; let t;
-  if(!ls.get('key','')||authBad){ t='This link is not valid. Open the original link again.'+(jobs.length?' Nothing is lost.':''); bar.className='bad'; }
+  if(!ls.get('key','')||authBad){ t='Enter the PIN to finish uploading'; bar.className='bad'; }
   else if(!jobs.length){ t='All saved to Drive'; bar.className='ok'; }
   else if(state) t=`${state}… ${left} photo${left===1?'':'s'} left. Keep going.`;
   else if(bad.length){ t=`${bad.map(j=>j.code).join(', ')} did not upload: ${bad[0].err}`; bar.className='bad'; $('retry').hidden=false; }
