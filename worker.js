@@ -24,6 +24,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { runEntryProcessors, peekEntry, readConfig } from './entry.js';
+import { handleSacks } from './sacks.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
