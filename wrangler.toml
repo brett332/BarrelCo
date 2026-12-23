@@ -19,4 +19,14 @@ workers_dev = true
 # (entry.js) is run by the master scheduler (RidgeCo repo, apps-script/hub-scheduler) calling POST /entry/run
 # every 15 minutes; the token it uses is the Config-tab row Entry_Run_Token.
 
+# Free Workers AI allowance, used by /sacks/read (sacks.js) to read coffee sack photos. On the free plan it stops, it never bills.
+[ai]
+binding = "AI"
+
+# Slows down PIN guessing on /sacks/login (per phone or computer, per Cloudflare location).
+[[ratelimits]]
+name = "SACK_LOGIN_LIMIT"
+namespace_id = "2314001"
+simple = { limit = 5, period = 60 }
+
 # Git auto-deploy connected via Cloudflare Workers Builds.
