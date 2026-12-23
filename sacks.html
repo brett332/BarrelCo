@@ -19,12 +19,15 @@ label{display:block;font-size:14px;font-weight:600;margin-top:8px}label>input,la
 .it{display:flex;gap:10px;align-items:center;background:#fff;border-radius:10px;padding:8px;margin:6px 0}.it img{width:52px;height:64px;object-fit:cover;border-radius:5px;background:#ddd}
 .it div{flex:1;min-width:0}.it strong{font-size:19px}.it small{display:block;color:#5c5140;overflow-wrap:anywhere}.it.gone{opacity:.5}.it a{color:#1c4e80;display:inline-block;padding:8px 8px 8px 0}
 #msg{background:#9b1c1c;color:#fff;padding:12px;border-radius:8px;margin:8px 0;font-weight:600}[hidden]{display:none!important}
+#pin{position:fixed;inset:0;background:#f4f1ea;z-index:9;padding:18vh 24px;text-align:center}#pin input{font-size:34px;width:200px;text-align:center;letter-spacing:12px;margin:14px 0}#pin button{width:200px}#pinmsg{color:#9b1c1c;font-weight:600;min-height:26px}
 </style></head><body>
+<form id="pin" hidden><h1>Sack intake</h1><label for="pinin">Enter the PIN</label><input id="pinin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"><div id="pinmsg" role="alert"></div><button class="main" id="pingo">Open</button></form>
 <h1>Sack intake</h1>
 <div id="msg" role="alert" hidden></div>
 <div class="row"><button id="pick">Add photos</button><button id="cam">Camera</button></div>
 <div class="sub" id="wait"></div>
 <input type="file" id="f" accept="image/*" multiple hidden><input type="file" id="c" accept="image/*" capture="environment" hidden>
+<div class="sub" id="readmsg" style="min-height:20px;margin-bottom:4px"></div>
 <div class="slots"><div class="slot" id="s0"></div><div class="slot" id="s1"></div></div>
 <div class="row"><button id="swap">Swap</button><button id="noback">No back photo</button></div>
 <label>Country on the sack<select id="country"></select></label>
@@ -43,7 +46,7 @@ const $ = id => document.getElementById(id);
 const COUNTRIES = {'Bolivia':'BOL','Brazil':'BRA','Burundi':'BUR','Colombia':'COL','Congo':'CON','Costa Rica':'COS','Dominican Republic':'DOM','Ecuador':'ECU','El Salvador':'ELS','Ethiopia':'ETH','Guatemala':'GUA','Honduras':'HON','India':'INA','Indonesia':'INO','Kenya':'KEN','Mexico':'MEX','Nicaragua':'NIC','Panama':'PAN','Papua New Guinea':'PNG','Peru':'PER','Rwanda':'RWA','Tanzania':'TAN','Uganda':'UGA','Vietnam':'VIE','Yemen':'YEM','No country shown':'UNK','Plain, no art':'PLN'};
 const uid = () => Date.now().toString(36)+'-'+[...crypto.getRandomValues(new Uint8Array(8))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const ls = { get(k,d){ try{ return JSON.parse(localStorage.getItem('sack_'+k)) ?? d }catch(e){ return d } }, set(k,v){ try{ localStorage.setItem('sack_'+k,JSON.stringify(v)) }catch(e){ say('This phone is out of storage. Stay on this page until uploads finish.') } } };
-{ const m = /k=([\w-]+)/.exec(location.hash); if (m) { ls.set('key', m[1]); history.replaceState(null,'',location.pathname+location.search); } }
+if (location.hash) history.replaceState(null,'',location.pathname+location.search);   // the old link carried a key; the PIN replaced it
 const say = t => { $('msg').textContent = t || ''; $('msg').hidden = !t; };
 
 /* ---- phone storage: every photo is written here first and only deleted after Drive confirms it ---- */
@@ -85,12 +88,41 @@ async function drawSlots(){
 function draw(){
   drawSlots(); const n = Math.max(0, Math.ceil((tray.length-2)/2));
   $('wait').textContent = busy ? `Reading ${busy} photo${busy>1?'s':''}…` : n ? `${n} more style${n>1?'s':''} waiting after this one` : '';
-  $('swap').disabled = tray.length<1; $('noback').disabled = !(tray[0] && tray[1]); drawCode();
+  pumpReads(); applyRead(); $('swap').disabled = tray.length<1; $('noback').disabled = !(tray[0] && tray[1]); drawCode();
 }
 $('pick').onclick=()=>{ target=null; $('f').multiple=true; $('f').click(); }; $('cam').onclick=()=>{ target=null; $('c').click(); };
 $('f').onchange=$('c').onchange=e=>{ add(e.target.files); e.target.value=''; };
-$('swap').onclick=()=>{ const a=tray[0]??null, b=tray[1]??null; tray[0]=b; tray[1]=a; keepTray(); draw(); };
+$('swap').onclick=()=>{ applied=pairKey(); const a=tray[0]??null, b=tray[1]??null; tray[0]=b; tray[1]=a; keepTray(); draw(); };
 $('noback').onclick=()=>{ tray.splice(1,0,null); keepTray(); draw(); };
+
+/* ---- reading the sack: country, and which side is the front. Reads up to 3 styles ahead. It fills in blanks and never overrides you. ---- */
+let reads = {}, reading = 0, readStop = '', applied = '', autoCountry = '', autoDesc = '';
+async function forReader(blob){   // tall phone photos: keep the hanging sack, cut the wall above and any sack lying in front below
+  const bmp=await createImageBitmap(blob), w=bmp.width, h=bmp.height, tall=h>w*1.5, y=tall?h*.14:0, ch=tall?h*.68:h, k=Math.min(1,1024/Math.max(w,ch)), c=document.createElement('canvas'); c.width=Math.round(w*k); c.height=Math.round(ch*k); c.getContext('2d').drawImage(bmp,0,y,w,ch,0,0,c.width,c.height); bmp.close(); return c.toDataURL('image/jpeg',.82); }
+function pumpReads(){
+  if (readStop || authBad || !ls.get('key','')) return;
+  for (const id of tray.slice(0,6)) { if (reading>=3) return; if (!id || reads[id]) continue; reads[id]={wait:true}; reading++;
+    (async()=>{ for (let n=0;;n++) try{ const b=await getPhoto(id); if(!b) throw new Error('photo missing'); const d=await post('/sacks/read',{image:await forReader(b)}); reads[id]=d; return; }
+      catch(e){ if (e.status===401) { reads[id]=null; authBad=true; askPin(); drawBar(); return; } if (e.code==='reader_limit'||e.code==='reader_off') { readStop=e.message; reads[id]={err:e.message}; return; } if (n>=1) { reads[id]={err:e.message}; return; } await new Promise(r=>setTimeout(r,1500)); } })().finally(()=>{ reading--; draw(); }); }
+}
+const pairKey = () => [tray[0],tray[1]].filter(Boolean).sort().join('|');
+const RANK = {blank:0,text:1,logo:2,picture:3};
+function pickCountry(rs){   // a country name printed on either side beats one worked out from a region; two different answers = ask
+  for (const set of [rs.filter(r=>r.printed), rs]) { const names=[...new Set(set.map(r=>r.country).filter(Boolean))]; if (names.length===1) return set.find(r=>r.country===names[0]); if (names.length>1) return null; } return null; }
+function applyRead(){
+  const key=pairKey(), m=$('readmsg'); if (!key) { m.textContent=''; return; } if (applied===key) return;
+  const ids=[tray[0],tray[1]].filter(Boolean), rs=ids.map(i=>reads[i]);
+  if (rs.some(r=>!r||r.wait)) { m.textContent = readStop || (ls.get('key','') ? 'Reading the sack…' : ''); if (!readStop) return; }
+  if (tray.length<2 && busy) return;
+  const good=rs.filter(r=>r&&r.kind); applied=key; let note=[];
+  if (tray[0]&&tray[1]&&good.length===2) { const [a,b]=rs, s=r=>RANK[r.kind]*1000+r.cover; if (s(b)>s(a)) { [tray[0],tray[1]]=[tray[1],tray[0]]; keepTray(); drawSlots(); note.push('Flipped, picture side is the front.'); } }
+  const hit=pickCountry(good), free=!sel.value||sel.value===autoCountry;
+  if (free) { sel.value=''; autoCountry=''; if (hit) { if ([...sel.options].some(o=>o.value===hit.country)) sel.value=hit.country; else { sel.value='*'; $('other').value=hit.country; } autoCountry=sel.value; note.push(`${hit.printed?'Read':'My guess, from'} "${(hit.why||hit.country).slice(0,40)}".`); }
+    else if (good.length===2 && good.every(r=>r.kind==='blank')) note.push('Both sides look blank. Pick the country.');
+    else note.push(good.length ? 'No clear country on it. Pick one.' : `Could not read it (${readStop||(rs.find(r=>r&&r.err)||{}).err||'no answer'}). Pick the country.`); }
+  const front=reads[tray[0]]||{}; if (!$('desc').value || $('desc').value===autoDesc) { autoDesc=front.kind&&front.kind!=='blank'?front.looks||'':''; $('desc').value=autoDesc; }
+  m.textContent=note.join(' '); drawCode();
+}
 
 /* ---- style details ---- */
 const sel=$('country'); sel.append(new Option('Choose…','')); Object.keys(COUNTRIES).forEach(c=>sel.append(new Option(c,c))); sel.append(new Option('Other (type it)','*'));
@@ -109,12 +141,14 @@ $('save').onclick=async()=>{
     if (busy && tray.length<2) { say('Still reading your photos. One second.'); return; }
     const c=country(), front=tray[0]||null, back=tray[1]||null;
     if (!front && !back) { say('Add at least one photo first.'); return; }
+    if (!c && [front,back].some(i=>i&&(reads[i]||{}).wait)) { say('Still reading the sack. One second, or pick the country yourself.'); return; }
     if (!c) { say('Pick a country, or "No country shown".'); sel.focus(); return; }
     for (const q of ['qa','qb']) if (!/^\d{0,5}$/.test($(q).value.trim())) { say('Quantity must be a whole number.'); $(q).focus(); return; }
     say(''); const n=nextNum(prefix(c)), j={ id:uid(), code:prefix(c)+n, want:n, country:c, size, desc:$('desc').value.trim(), qtyA:$('qa').value.trim(), qtyB:$('qb').value.trim(), at:new Date().toISOString(), front, back, styleDone:false, tries:0, err:'' };
     const tb = await getPhoto(front||back).catch(()=>null); j.thumb = tb ? await thumb(tb) : '';
     jobs.push(j); await saveJob(j); tray.splice(0,2); keepTray();
     if (c && sel.value!=='*') ls.set('recent',[c,...ls.get('recent',[]).filter(x=>x!==c)].slice(0,5));
+    autoCountry=autoDesc=''; for (const i of [front,back]) if (i) delete reads[i];
     sel.value=''; $('other').value=$('qa').value=$('qb').value=$('desc').value=''; size=''; [...$('size').children].forEach(b=>b.classList.remove('on'));
     drawRecent(); draw(); drawList(); scrollTo(0,0); run();
   } finally { saving=false; }
@@ -124,7 +158,7 @@ $('save').onclick=async()=>{
 async function call(path, opt={}){
   const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),120000);
   try{ const r=await fetch(API+path,{...opt,signal:ctl.signal,headers:{'X-Auth-Token':ls.get('key',''),...(opt.headers||{})}}); let d; try{ d=await r.json(); }catch(e){ throw new Error('Server gave an unreadable answer ('+r.status+')'); }
-    if(!r.ok||!d.ok){ const e=new Error(d.detail||d.error||('Error '+r.status)); e.status=r.status; throw e; } return d; }
+    if(!r.ok||!d.ok){ const e=new Error(d.detail||d.error||('Error '+r.status)); e.status=r.status; e.code=d.error; throw e; } return d; }
   catch(e){ if(e.name==='AbortError') throw new Error('Timed out'); if(e instanceof TypeError) throw new Error('No connection'); throw e; } finally { clearTimeout(t); }
 }
 const post=(p,b)=>call(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
@@ -143,14 +177,14 @@ async function run(){
     for(const j of jobs.slice()){ if(authBad) break; if(j.fatal) continue; state=`Uploading ${j.code}`; drawBar();
       try{ await one(j); jobs=jobs.filter(x=>x!==j); saved=saved.filter(x=>x.id!==j.id); saved.push({id:j.id,code:j.code,country:j.country,size:j.size,desc:j.desc,qtyA:j.qtyA,qtyB:j.qtyB,front:j.frontUrl||'',back:j.backUrl||'',status:'Active',at:j.at});
         const th=ls.get('thumbs',{}); th[j.id]=j.thumb; ls.set('thumbs',th); ls.set('styles',saved); await tx('jobs','readwrite',s=>s.delete(j.id)).catch(e=>console.warn(e)); }
-      catch(e){ j.err=e.message; j.tries++; if(e.status===401){ authBad=true; } if(e.fatal||[400,404,413].includes(e.status)) j.fatal=true; else failed=true; await saveJob(j); }
+      catch(e){ j.err=e.message; j.tries++; if(e.status===401){ authBad=true; askPin(); } if(e.fatal||[400,404,413].includes(e.status)) j.fatal=true; else failed=true; await saveJob(j); }
       drawList(); drawBar(); }
     if(failed&&!again&&!authBad){ const w=[5,10,20,40,60][Math.min(4,Math.max(0,...jobs.filter(j=>!j.fatal).map(j=>j.tries-1)))]; timer=setTimeout(run,w*1000); }
   }while(again&&!authBad); };
   try{ if(navigator.locks) await navigator.locks.request('sacks-upload',work); else await work(); } finally { running=false; state=''; drawBar(); if(again){ again=false; run(); } }
 }
 function drawBar(){ const bar=$('bar'), left=jobs.reduce((n,j)=>n+(j.front?1:0)+(j.back?1:0),0), bad=jobs.filter(j=>j.fatal), wait=jobs.filter(j=>!j.fatal&&j.err); bar.className=''; $('retry').hidden=true; let t;
-  if(!ls.get('key','')||authBad){ t='This link is not valid. Open the original link again.'+(jobs.length?' Nothing is lost.':''); bar.className='bad'; }
+  if(!ls.get('key','')||authBad){ t='Enter the PIN to finish uploading'; bar.className='bad'; }
   else if(!jobs.length){ t='All saved to Drive'; bar.className='ok'; }
   else if(state) t=`${state}… ${left} photo${left===1?'':'s'} left. Keep going.`;
   else if(bad.length){ t=`${bad.map(j=>j.code).join(', ')} did not upload: ${bad[0].err}`; bar.className='bad'; $('retry').hidden=false; }
@@ -165,9 +199,14 @@ function drawList(){ const th=ls.get('thumbs',{}), all=[...jobs.map(j=>({...j,pe
   const live=all.filter(x=>x.status!=='Removed'); $('lh').textContent=`Saved styles (${live.length})`;
   $('list').replaceChildren(...all.map(x=>{ const d=document.createElement('div'); d.className='it'+(x.status==='Removed'?' gone':''); const im=new Image(); im.alt=''; const src=x.thumb||th[x.id]; if(src) im.src=src; const m=document.createElement('div'), s=document.createElement('strong'), sm=document.createElement('small'); s.textContent=x.code+(x.status==='Removed'?' (removed)':''); sm.textContent=[x.country,x.size,`A ${x.qtyA||0}, B ${x.qtyB||0}`,x.desc,x.pending?(x.err||'uploading'):''].filter(Boolean).join(' · '); m.append(s,sm);
     if(!x.pending) for(const k of ['front','back']) if(/^https:\/\//.test(x[k]||'')){ const a=document.createElement('a'); a.href=x[k]; a.target='_blank'; a.rel='noopener'; a.textContent=k==='front'?'Front':'Back'; m.append(a,' '); }
-    d.append(im,m); if(!x.pending){ const b=document.createElement('button'); b.textContent=x.status==='Removed'?'Undo':'Remove'; b.onclick=async()=>{ b.disabled=true; const st=x.status==='Removed'?'Active':'Removed'; try{ await post('/sacks/status',{id:x.id,status:st}); const y=saved.find(q=>q.id===x.id); if(y) y.status=st; ls.set('styles',saved); }catch(e){ say('Could not change '+x.code+': '+e.message); } drawList(); }; d.append(b); } return d; })); }
+    d.append(im,m); if(!x.pending){ const b=document.createElement('button'); b.textContent=x.status==='Removed'?'Undo':'Remove'; b.onclick=async()=>{ b.disabled=true; const st=x.status==='Removed'?'Active':'Removed'; try{ await post('/sacks/status',{id:x.id,status:st}); const y=saved.find(q=>q.id===x.id); if(y) y.status=st; ls.set('styles',saved); }catch(e){ say('Could not change '+x.code+': '+e.message); } drawList(); }; const box=document.createElement('span'); box.style.cssText='display:flex;flex-direction:column;gap:6px';
+      if (x.front&&x.back&&x.status!=='Removed'){ const f=document.createElement('button'); f.textContent='Flip'; f.onclick=async()=>{ f.disabled=true; try{ const r=await post('/sacks/swap',{id:x.id}); const y=saved.find(q=>q.id===x.id); if(y){ y.front=r.front; y.back=r.back; } ls.set('styles',saved); }catch(e){ say('Could not flip '+x.code+': '+e.message); } drawList(); }; box.append(f); }
+      box.append(b); d.append(box); } return d; })); }
 (async()=>{ try{ jobs=((await tx('jobs','readonly',s=>s.getAll()))||[]).sort((a,b)=>a.at.localeCompare(b.at)); }catch(e){ memOnly=true; say('This browser cannot store photos (private mode?). Keep this page open until uploads finish.'); }
   drawRecent(); draw(); drawList(); drawBar(); if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
-  if(!ls.get('key','')) return; run();
-  try{ const d=await call('/sacks/list'); const got=new Set(d.styles.map(x=>x.id)); saved=d.styles.concat(saved.filter(x=>!got.has(x.id)&&Date.now()-Date.parse(x.at)<120000)); ls.set('styles',saved); drawList(); drawCode(); }catch(e){ if(e.status===401){ authBad=true; drawBar(); } else say('Could not load the saved list ('+e.message+'). You can keep adding.'); } })();
+  if(!ls.get('key','')) return askPin(); run(); loadList(); })();
+async function loadList(){
+  try{ const d=await call('/sacks/list'); const got=new Set(d.styles.map(x=>x.id)); saved=d.styles.concat(saved.filter(x=>!got.has(x.id)&&Date.now()-Date.parse(x.at)<120000)); ls.set('styles',saved); drawList(); drawCode(); }catch(e){ if(e.status===401){ authBad=true; drawBar(); askPin(); } else say('Could not load the saved list ('+e.message+'). You can keep adding.'); } }
+function askPin(){ $('pin').hidden=false; $('pinin').focus(); }
+$('pin').onsubmit=async e=>{ e.preventDefault(); $('pingo').disabled=true; $('pinmsg').textContent=''; try{ const d=await post('/sacks/login',{pin:$('pinin').value.trim()}); ls.set('key',d.key); authBad=false; readStop=''; for (const i in reads) if (!reads[i]) delete reads[i]; draw(); $('pin').hidden=true; $('pinin').blur(); run(); loadList(); }catch(x){ $('pinmsg').textContent=x.message; } $('pinin').value=''; $('pingo').disabled=false; };
 </script></body></html>
