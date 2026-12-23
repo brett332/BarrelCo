@@ -88,7 +88,7 @@ async function drawSlots(){
 function draw(){
   drawSlots(); const n = Math.max(0, Math.ceil((tray.length-2)/2));
   $('wait').textContent = busy ? `Reading ${busy} photo${busy>1?'s':''}…` : n ? `${n} more style${n>1?'s':''} waiting after this one` : '';
-  $('swap').disabled = tray.length<1; $('noback').disabled = !(tray[0] && tray[1]); drawCode();
+  pumpReads(); applyRead(); $('swap').disabled = tray.length<1; $('noback').disabled = !(tray[0] && tray[1]); drawCode();
 }
 $('pick').onclick=()=>{ target=null; $('f').multiple=true; $('f').click(); }; $('cam').onclick=()=>{ target=null; $('c').click(); };
 $('f').onchange=$('c').onchange=e=>{ add(e.target.files); e.target.value=''; };
