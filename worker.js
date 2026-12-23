@@ -102,6 +102,12 @@ async function handleRequest(request, env) {
       });
     }
 
+    // ── COFFEE SACK INTAKE (sacks.html) ─────────────────────────────────────
+    if (path.startsWith('/sacks/')) {
+      return await handleSacks(request, env, { token: getSheetToken, sheetsFetch, appendRow, json, sameToken,
+        readConfig: (e, t) => readConfig(e, t, { sheetsFetch }) });
+    }
+
     // ── SHEETS ROUTES ────────────────────────────────────────────────────────
     const token = await getSheetToken(env);
 
