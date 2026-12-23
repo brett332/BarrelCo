@@ -206,5 +206,7 @@ function drawList(){ const th=ls.get('thumbs',{}), all=[...jobs.map(j=>({...j,pe
   drawRecent(); draw(); drawList(); drawBar(); if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
   if(!ls.get('key','')) return askPin(); run(); loadList(); })();
 async function loadList(){
-  try{ const d=await call('/sacks/list'); const got=new Set(d.styles.map(x=>x.id)); saved=d.styles.concat(saved.filter(x=>!got.has(x.id)&&Date.now()-Date.parse(x.at)<120000)); ls.set('styles',saved); drawList(); drawCode(); }catch(e){ if(e.status===401){ authBad=true; drawBar(); } else say('Could not load the saved list ('+e.message+'). You can keep adding.'); } })();
+  try{ const d=await call('/sacks/list'); const got=new Set(d.styles.map(x=>x.id)); saved=d.styles.concat(saved.filter(x=>!got.has(x.id)&&Date.now()-Date.parse(x.at)<120000)); ls.set('styles',saved); drawList(); drawCode(); }catch(e){ if(e.status===401){ authBad=true; drawBar(); askPin(); } else say('Could not load the saved list ('+e.message+'). You can keep adding.'); } }
+function askPin(){ $('pin').hidden=false; $('pinin').focus(); }
+$('pin').onsubmit=async e=>{ e.preventDefault(); $('pingo').disabled=true; $('pinmsg').textContent=''; try{ const d=await post('/sacks/login',{pin:$('pinin').value.trim()}); ls.set('key',d.key); authBad=false; readStop=''; for (const i in reads) if (!reads[i]) delete reads[i]; draw(); $('pin').hidden=true; $('pinin').blur(); run(); loadList(); }catch(x){ $('pinmsg').textContent=x.message; } $('pinin').value=''; $('pingo').disabled=false; };
 </script></body></html>
