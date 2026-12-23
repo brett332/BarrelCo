@@ -40,9 +40,9 @@ const colL = i => String.fromCharCode(65 + i);
 
 // ── reading a sack photo ────────────────────────────────────────────────────
 export const READ_MODELS = { gemma: '@cf/google/gemma-4-26b-a4b-it', mistral: '@cf/mistralai/mistral-small-3.1-24b-instruct', scout: '@cf/meta/llama-4-scout-17b-16e-instruct' };
-const READ_DEFAULT = 'mistral';
+const READ_ORDER = ['gemma', 'mistral'];                 // measured Dec 23 2026 on 23 real photos: gemma 22/23 countries, mistral 20/23; the second only runs if the first fails
 const COUNTRY_NAMES = Object.keys(KNOWN).slice(0, -2).map(k => k.replace(/\b[a-z]/g, c => c.toUpperCase()));
-const READ_PROMPT = `This photo shows ONE side of a used burlap coffee sack. Report only what is printed on the sack. Ignore the floor, hands, folds, seams and stains.
+const READ_PROMPT = `This photo shows ONE side of a used burlap coffee sack hanging in the middle of the picture. Report only what is printed on that hanging sack. Other sacks may lie in front of it or at the bottom edge of the picture: ignore everything printed on them. Ignore the floor, barrels, hands, folds, seams, stains and handwriting.
 Reply with one JSON object and nothing else:
 {"text":"the printed words you can read, in order, up to 40 words",
 "country":"the country where the coffee was GROWN, in English, or empty",
@@ -50,7 +50,7 @@ Reply with one JSON object and nothing else:
 "kind":"blank | text | logo | picture",
 "cover":0-100,
 "looks":"3 to 8 words describing the design so a person could recognise it, for example: green parrot, red letters"}
-country: use a printed country name or its usual form (Brasil is Brazil, Cafe de Colombia is Colombia, Mexico, Peru). If no country is printed, use a well known coffee region or exporter that is printed (Yirgacheffe or Sidamo is Ethiopia, Sumatra or Mandheling or Gayo or Java is Indonesia, Huehuetenango or Antigua is Guatemala, Santos is Brazil, Chiapas is Mexico, Marcala is Honduras, Huila is Colombia). Ignore the importer, the roaster and the destination port or country. If nothing printed shows it, use an empty string. Never guess from the picture.
+country: use a printed country name or its usual form (Brasil is Brazil, Cafe de Colombia is Colombia, Mexico, Peru). If no country is printed, use a well known coffee region or exporter that is printed (Yirgacheffe or Sidamo is Ethiopia, Sumatra or Mandheling or Gayo or Java is Indonesia, Huehuetenango or Antigua is Guatemala, Santos is Brazil, Chiapas is Mexico, Marcala is Honduras, Huila is Colombia). Do not work the country out from the name of a company, cooperative, certifier, importer or roaster, or from the destination. If nothing printed shows it, use an empty string. Never guess from the picture.
 kind: blank = nothing printed. text = only words, numbers or lot marks. logo = words plus a small emblem, seal, stripe or border. picture = a drawing or large decorative artwork (animal, plant, mountain, person, map, big ornamental lettering).
 cover: percent of the sack side covered by artwork, not counting plain words.`;
 export function parseRead(raw) {
@@ -62,11 +62,18 @@ export function parseRead(raw) {
   c = ({ brasil: 'brazil', 'republica dominicana': 'dominican republic', 'democratic republic of the congo': 'congo', 'democratic republic of congo': 'congo', 'dr congo': 'congo', 'viet nam': 'vietnam', papua: 'papua new guinea', sumatra: 'indonesia' })[c] || c;
   const known = COUNTRY_NAMES.find(n => n.toLowerCase() === c);
   const cover = Math.max(0, Math.min(100, parseInt(o.cover, 10) || 0));
-  return { country: known || c.replace(/\b[a-z]/g, x => x.toUpperCase()).slice(0, 40), why: clip(o.why, 120), text: clip(o.text, 400), kind, cover: kind === 'blank' ? 0 : cover, looks: clip(o.looks, 80) };
+  const flat = x => s(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const seen = flat(o.why) + ' ' + flat(o.text), printed = !!known && [c, ...(c === 'brazil' ? ['brasil'] : []), ...(c === 'papua new guinea' ? ['png', 'p.n.g'] : [])].some(w => seen.includes(w));   // the name itself is on the sack, not worked out from a region
+  return { printed, country: known || c.replace(/\b[a-z]/g, x => x.toUpperCase()).slice(0, 40), why: clip(o.why, 120), text: clip(o.text, 400), kind, cover: kind === 'blank' ? 0 : cover, looks: clip(o.looks, 80) };
 }
 async function readSack(env, image, model) {
   if (!env.AI) throw new Bad(503, 'reader_off', 'The photo reader is not switched on');
-  const id = READ_MODELS[model] || READ_MODELS[READ_DEFAULT];
+  if (READ_MODELS[model]) return readWith(env, image, model);
+  try { return await readWith(env, image, READ_ORDER[0]); }
+  catch (e) { if (e instanceof Bad) throw e; console.error('[sacks] first reader failed, trying the second:', e.message); return readWith(env, image, READ_ORDER[1]); }
+}
+async function readWith(env, image, model) {
+  const id = READ_MODELS[model];
   let out;
   try { out = await env.AI.run(id, { messages: [{ role: 'user', content: [{ type: 'text', text: READ_PROMPT }, { type: 'image_url', image_url: { url: image } }] }], max_tokens: 700, temperature: 0, ...(model === 'gemma' ? { chat_template_kwargs: { enable_thinking: false } } : {}) }); }
   catch (e) { const m = String(e && e.message || e); if (/neuron|daily|allocation|4006|3036/i.test(m)) throw new Bad(429, 'reader_limit', "Today's free photo reading is used up. It starts again at 7 PM or 8 PM Eastern."); throw new Error('Photo reader: ' + m); }
