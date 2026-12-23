@@ -177,7 +177,7 @@ async function run(){
     for(const j of jobs.slice()){ if(authBad) break; if(j.fatal) continue; state=`Uploading ${j.code}`; drawBar();
       try{ await one(j); jobs=jobs.filter(x=>x!==j); saved=saved.filter(x=>x.id!==j.id); saved.push({id:j.id,code:j.code,country:j.country,size:j.size,desc:j.desc,qtyA:j.qtyA,qtyB:j.qtyB,front:j.frontUrl||'',back:j.backUrl||'',status:'Active',at:j.at});
         const th=ls.get('thumbs',{}); th[j.id]=j.thumb; ls.set('thumbs',th); ls.set('styles',saved); await tx('jobs','readwrite',s=>s.delete(j.id)).catch(e=>console.warn(e)); }
-      catch(e){ j.err=e.message; j.tries++; if(e.status===401){ authBad=true; } if(e.fatal||[400,404,413].includes(e.status)) j.fatal=true; else failed=true; await saveJob(j); }
+      catch(e){ j.err=e.message; j.tries++; if(e.status===401){ authBad=true; askPin(); } if(e.fatal||[400,404,413].includes(e.status)) j.fatal=true; else failed=true; await saveJob(j); }
       drawList(); drawBar(); }
     if(failed&&!again&&!authBad){ const w=[5,10,20,40,60][Math.min(4,Math.max(0,...jobs.filter(j=>!j.fatal).map(j=>j.tries-1)))]; timer=setTimeout(run,w*1000); }
   }while(again&&!authBad); };
