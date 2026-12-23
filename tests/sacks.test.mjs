@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import worker from '../worker.js';
+import { prefixFor, _resetCache } from '../sacks.js';
+import { makeEnv } from './fake-sheets.mjs';
+import { FakeGoogle } from './fake-drive.mjs';
+const env = makeEnv(); let g, n = 0, pass = 0;
+const fresh = () => { if (g) g.uninstall(); g = new FakeGoogle(); g.install(); _resetCache(); };
+const call = async (path, { method = 'GET', body, key = 'testkey123', type = 'application/json' } = {}) => { const r = await worker.fetch(new Request('https://w' + path, { method, headers: { 'X-Auth-Token': key, 'Content-Type': type }, body: body === undefined ? undefined : body instanceof Uint8Array ? body : JSON.stringify(body) }), env); return { s: r.status, d: await r.json() }; };
+const id = () => 'style-test-' + (++n), rows = () => g.objects('Sack_Styles'), debug = () => g.objects('Debug').filter(r => r.app === 'sacks');
+const style = (o = {}) => call('/sacks/style', { method: 'POST', body: { id: id(), country: 'Colombia', want: 1, qtyA: '12', qtyB: '3', ...o } });
+const photo = (sid, side = 'front', pid = 'photo-' + (++n) + '-xx', o = {}) => call(`/sacks/photo?id=${sid}&side=${side}&pid=${pid}&retry=${o.retry || 0}`, { method: 'POST', type: o.type || 'image/jpeg', body: o.body || new Uint8Array([1, 2, 13, 10, 45, 45, 255, 0]) });
+const t = async (name, fn) => { fresh(); await fn(); pass++; console.log('ok  ', name); };
+
+await t('makes the tab, assigns codes, stores fields', async () => { const a = await style({ desc: 'green parrot', size: 'Large' }); assert.equal(a.d.code, 'COL1'); assert.equal((await style()).d.code, 'COL2'); assert.equal((await style({ country: 'Brazil' })).d.code, 'BRA1'); const r = rows()[0]; assert.deepEqual([r.Code, r.QtyA, r.QtyB, r.Size, r.Description, r.Source, r.Status], ['COL1', 12, 3, 'Large', 'green parrot', "Zeke's Coffee", 'Active']); });
+await t('same style sent twice = one row', async () => { const i = id(); await style({ id: i }); const b = await style({ id: i }); assert.equal(b.d.code, 'COL1'); assert.equal(rows().length, 1); });
+await t('removed styles keep their number', async () => { const i = id(); await style({ id: i }); assert.equal((await call('/sacks/status', { method: 'POST', body: { id: i, status: 'Removed' } })).d.ok, true); assert.equal(rows()[0].Status, 'Removed'); assert.equal((await style()).d.code, 'COL2'); });
+await t('both photos land in Drive with exact bytes, names, links', async () => { const i = id(); await style({ id: i }); assert.equal((await photo(i, 'front')).d.ok, true); assert.equal((await photo(i, 'back')).d.ok, true); assert.deepEqual(g.files.map(f => f.name), ['COL1_front.jpg', 'COL1_back.jpg']); assert.deepEqual(g.files[0].parents, ['FOLDER1']); assert.deepEqual([...g.files[0].bytes], [1, 2, 13, 10, 45, 45, 255, 0]); assert.match(rows()[0].FrontPhoto, /f1/); assert.match(rows()[0].BackPhoto, /f2/); });
+await t('photo saved but answer lost: retry reuses the file', async () => { const i = id(); await style({ id: i }); g.dropAfterSave = 1; assert.equal((await photo(i, 'front', 'photo-same-1')).s, 502); assert.equal((await photo(i, 'front', 'photo-same-1', { retry: 1 })).d.ok, true); assert.equal(g.files.length, 1); assert.ok(rows()[0].FrontPhoto); });
+await t('Drive down: error to page, Debug row, no link claimed', async () => { const i = id(); await style({ id: i }); g.failNext(/upload\/drive/); const r = await photo(i); assert.equal(r.d.ok, false); assert.equal(r.s, 502); assert.equal(rows()[0].FrontPhoto, ''); assert.equal(debug().length, 1); });
+await t('Sheet append fails: not reported as saved', async () => { await style(); g.failNext(/Sack_Styles:append/); const r = await style(); assert.equal(r.d.ok, false); assert.equal(rows().length, 1); assert.equal(debug().length, 1); });
+await t('Google quota answers 429 so the page waits', async () => { await style(); g.failNext(/GET .*Sack_Styles/, 429); assert.equal((await style()).s, 429); });
+await t('wrong or missing key refused, nothing written', async () => { for (const key of ['nope', '']) assert.equal((await call('/sacks/style', { method: 'POST', key, body: { id: id(), country: 'Peru' } })).s, 401); assert.equal(g.tabs.has('Sack_Styles'), false); });
+await t('no key configured = closed, not open', async () => { g.tab('Config', [['Key', 'Value']]); assert.equal((await call('/sacks/list', { key: '' })).s, 503); });
+await t('bad input refused', async () => { assert.equal((await style({ qtyA: 'ten' })).s, 400); assert.equal((await style({ country: '' })).s, 400); assert.equal((await photo('style-none-1')).s, 404); const i = id(); await style({ id: i }); assert.equal((await photo(i, 'front', undefined, { type: 'text/html' })).s, 400); assert.equal(g.files.length, 0); });
+await t('happy path writes no Debug rows', async () => { const i = id(); await style({ id: i }); await photo(i); const l = await call('/sacks/list'); assert.equal(l.d.styles[0].code, 'COL1'); assert.equal(debug().length, 0); });
+await t('page and server agree on every country code', async () => { const html = readFileSync(new URL('../sacks.html', import.meta.url), 'utf8'); const m = eval('(' + /const COUNTRIES = (\{.*?\});/s.exec(html)[1] + ')'); for (const [c, p] of Object.entries(m)) assert.equal(prefixFor(c), p, c); assert.equal(new Set(Object.values(m)).size, Object.keys(m).length); assert.equal(prefixFor('Cuba'), 'CUB'); assert.equal(prefixFor('Colorado'), 'XCO'); });
+g.uninstall(); console.log(`${pass} passed`);
