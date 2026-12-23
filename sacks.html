@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex"><title>Sack intake</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:17px/1.35 system-ui,sans-serif;background:#f4f1ea;color:#221c14;padding:10px 10px 150px;max-width:640px;margin:auto}
+h1{font-size:20px;margin:4px 0 10px}button,select,input{font:inherit;min-height:48px;border-radius:8px;border:1px solid #a89c87;background:#fff;color:inherit;padding:8px 12px}
+button{cursor:pointer;font-weight:600}.main{background:#2f5d3a;color:#fff;border-color:#2f5d3a;width:100%;min-height:58px;font-size:20px}
+.row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1;min-width:0}.slots{display:flex;gap:8px}
+.slot{flex:1;min-width:0;position:relative;aspect-ratio:3/4;max-height:30vh;border:2px dashed #a89c87;border-radius:10px;background:#fff;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center;color:#5c5140;font-weight:600}
+.slot img{width:100%;height:100%;object-fit:contain;background:#ddd}.slot b{position:absolute;left:0;top:0;background:#221c14;color:#fff;padding:3px 9px;font-size:14px;border-radius:0 0 8px 0}
+.slot .x{position:absolute;right:4px;top:4px;min-height:44px;width:44px;padding:0;font-size:20px;background:#fffd}
+label{display:block;font-size:14px;font-weight:600;margin-top:8px}label>input,label>select{width:100%;display:block;margin-top:2px;font-size:17px;font-weight:400}
+#code{font-size:34px;font-weight:800;text-align:center;margin:8px 0 2px;letter-spacing:1px}.sub{font-size:14px;color:#5c5140;text-align:center}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.chips button{min-height:44px;padding:4px 14px}.on{background:#221c14!important;color:#fff}
+#foot{position:fixed;left:0;right:0;bottom:0;background:#f4f1ea;border-top:1px solid #a89c87}#foot .main{display:block;width:calc(100% - 20px);max-width:620px;margin:8px auto}
+#bar{background:#221c14;color:#fff;padding:8px 14px calc(8px + env(safe-area-inset-bottom));font-weight:600;display:flex;gap:10px;align-items:center;justify-content:space-between}
+#bar.bad{background:#9b1c1c}#bar.ok{background:#2f5d3a}#bar button{min-height:44px;color:#221c14}
+.it{display:flex;gap:10px;align-items:center;background:#fff;border-radius:10px;padding:8px;margin:6px 0}.it img{width:52px;height:64px;object-fit:cover;border-radius:5px;background:#ddd}
+.it div{flex:1;min-width:0}.it strong{font-size:19px}.it small{display:block;color:#5c5140;overflow-wrap:anywhere}.it.gone{opacity:.5}.it a{color:#1c4e80;display:inline-block;padding:8px 8px 8px 0}
+#msg{background:#9b1c1c;color:#fff;padding:12px;border-radius:8px;margin:8px 0;font-weight:600}[hidden]{display:none!important}
+</style></head><body>
+<h1>Sack intake</h1>
+<div id="msg" role="alert" hidden></div>
+<div class="row"><button id="pick">Add photos</button><button id="cam">Camera</button></div>
+<div class="sub" id="wait"></div>
+<input type="file" id="f" accept="image/*" multiple hidden><input type="file" id="c" accept="image/*" capture="environment" hidden>
+<div class="slots"><div class="slot" id="s0"></div><div class="slot" id="s1"></div></div>
+<div class="row"><button id="swap">Swap</button><button id="noback">No back photo</button></div>
+<label>Country on the sack<select id="country"></select></label>
+<div class="chips" id="recent"></div>
+<label id="otherL" hidden>Type the country<input id="other" autocomplete="off"></label>
+<div id="code"></div><div class="sub">Code for this style</div>
+<div class="row"><label>A quality<input id="qa" inputmode="numeric" pattern="[0-9]*" placeholder="0"></label><label>B quality<input id="qb" inputmode="numeric" pattern="[0-9]*" placeholder="0"></label></div>
+<label>Size</label><div class="chips" id="size"><button data-v="Large">Large</button><button data-v="Small">Small</button></div>
+<label>What it looks like (optional)<input id="desc" placeholder="green parrot, red letters" autocomplete="off"></label>
+<h1 id="lh">Saved styles</h1><div id="list"></div>
+<div id="foot"><button class="main" id="save">Save, next style</button><div id="bar"><span id="bt">Starting…</span><button id="retry" hidden>Retry now</button></div></div>
+<script>
+'use strict';
+const API = window.SACK_API || (location.hostname==='localhost' ? location.origin : 'https://barrel-co.brett-2f8.workers.dev');
+const $ = id => document.getElementById(id);
+const COUNTRIES = {'Bolivia':'BOL','Brazil':'BRA','Burundi':'BUR','Colombia':'COL','Congo':'CON','Costa Rica':'COS','Dominican Republic':'DOM','Ecuador':'ECU','El Salvador':'ELS','Ethiopia':'ETH','Guatemala':'GUA','Honduras':'HON','India':'INA','Indonesia':'INO','Kenya':'KEN','Mexico':'MEX','Nicaragua':'NIC','Panama':'PAN','Papua New Guinea':'PNG','Peru':'PER','Rwanda':'RWA','Tanzania':'TAN','Uganda':'UGA','Vietnam':'VIE','Yemen':'YEM','No country shown':'UNK','Plain, no art':'PLN'};
+const uid = () => Date.now().toString(36)+'-'+[...crypto.getRandomValues(new Uint8Array(8))].map(b=>b.toString(16).padStart(2,'0')).join('');
+const ls = { get(k,d){ try{ return JSON.parse(localStorage.getItem('sack_'+k)) ?? d }catch(e){ return d } }, set(k,v){ try{ localStorage.setItem('sack_'+k,JSON.stringify(v)) }catch(e){ say('This phone is out of storage. Stay on this page until uploads finish.') } } };
+{ const m = /k=([\w-]+)/.exec(location.hash); if (m) { ls.set('key', m[1]); history.replaceState(null,'',location.pathname+location.search); } }
+const say = t => { $('msg').textContent = t || ''; $('msg').hidden = !t; };
+
+/* ---- phone storage: every photo is written here first and only deleted after Drive confirms it ---- */
+let dbp; const mem = {}; let memOnly = false;
+function db(){ return dbp || (dbp = new Promise((ok,no)=>{ const r = indexedDB.open('sacks',1); r.onupgradeneeded=()=>{ r.result.createObjectStore('photos'); r.result.createObjectStore('jobs',{keyPath:'id'}); }; r.onsuccess=()=>ok(r.result); r.onerror=()=>no(r.error); })); }
+async function tx(store, mode, fn){ const d = await db(); return new Promise((ok,no)=>{ const t = d.transaction(store,mode), r = fn(t.objectStore(store)); t.oncomplete=()=>ok(r && r.result); t.onerror=t.onabort=()=>no(t.error || new Error('storage failed')); }); }
+async function putPhoto(id, blob){ try{ const buf = await blob.arrayBuffer(); await tx('photos','readwrite',s=>s.put({buf,type:blob.type||'image/jpeg'},id)); }catch(e){ mem[id]=blob; memOnly=true; say('This phone could not store a photo. Keep this page open until the bar says all saved.'); } }
+async function getPhoto(id){ if (mem[id]) return mem[id]; const r = await tx('photos','readonly',s=>s.get(id)); return r ? new Blob([r.buf],{type:r.type}) : null; }
+async function delPhoto(id){ delete mem[id]; try{ await tx('photos','readwrite',s=>s.delete(id)); }catch(e){ console.warn('cleanup',e); } }
+async function saveJob(j){ try{ await tx('jobs','readwrite',s=>s.put(j)); return true; }catch(e){ memOnly=true; say('This phone could not store a style. Keep this page open until the bar says all saved.'); return false; } }
+
+/* ---- photos: shrink to 2400 px so uploads are quick; if the phone cannot, send the original ---- */
+async function shrink(file){
+  try{ const bmp = await createImageBitmap(file,{imageOrientation:'from-image'}); const k = Math.min(1, 2400/Math.max(bmp.width,bmp.height)); const c = document.createElement('canvas'); c.width=Math.round(bmp.width*k); c.height=Math.round(bmp.height*k); c.getContext('2d').drawImage(bmp,0,0,c.width,c.height); bmp.close();
+    const out = await new Promise(r=>c.toBlob(r,'image/jpeg',.86)); if (out && out.size) return out; }catch(e){ console.warn('sending original',e); }
+  return file;
+}
+async function thumb(blob){ try{ const bmp = await createImageBitmap(blob); const k = 120/Math.max(bmp.width,bmp.height), c = document.createElement('canvas'); c.width=bmp.width*k; c.height=bmp.height*k; c.getContext('2d').drawImage(bmp,0,0,c.width,c.height); return c.toDataURL('image/jpeg',.6); }catch(e){ return ''; } }
+
+/* tray = photos waiting for a style, in order: front, back, front, back ... (null = that side has no photo) */
+let tray = ls.get('tray',[]), urls = {}, busy = 0, target = null, addQ = Promise.resolve();
+const keepTray = () => ls.set('tray',tray);
+function add(files){
+  files = [...files]; if (!files.length) return;
+  if (files.length>1) files.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  let at = target; target = null; busy += files.length; draw();
+  addQ = addQ.then(async()=>{ for (const f of files){ try{ const b = await shrink(f), id = uid(); await putPhoto(id,b); urls[id]=URL.createObjectURL(b);
+      if (at!==null){ while(tray.length<at) tray.push(null); if (at<tray.length && tray[at]===null) tray[at]=id; else tray.splice(at,0,id); at=null; } else tray.push(id); keepTray();
+    }catch(e){ say('Could not read '+f.name+'. Pick it again.'); } busy--; draw(); } });
+}
+async function drawSlots(){
+  for (const i of [0,1]){ const el=$('s'+i), id=tray[i], side=i?'BACK':'FRONT';
+    if (id && !urls[id]){ const b = await getPhoto(id).catch(()=>null); if (b) urls[id]=URL.createObjectURL(b); else { tray=tray.filter(x=>x!==id); keepTray(); say('A waiting photo was lost from this phone. Add it again.'); return draw(); } }
+    if (tray[i]!==id) return; el.replaceChildren();
+    if (id){ const im=new Image(); im.src=urls[id]; im.alt=side; el.append(im); const x=document.createElement('button'); x.className='x'; x.textContent='✕'; x.setAttribute('aria-label','Remove '+side.toLowerCase()+' photo'); x.onclick=e=>{ e.stopPropagation(); tray.splice(i,1); keepTray(); delPhoto(id); draw(); }; el.append(x); el.onclick=null; }
+    else { el.append(document.createTextNode(id===null && i<tray.length ? 'No photo' : 'Tap to add')); el.onclick=()=>{ target=i; $('f').multiple=false; $('f').click(); }; }
+    const b=document.createElement('b'); b.textContent=side; el.append(b); }
+}
+function draw(){
+  drawSlots(); const n = Math.max(0, Math.ceil((tray.length-2)/2));
+  $('wait').textContent = busy ? `Reading ${busy} photo${busy>1?'s':''}…` : n ? `${n} more style${n>1?'s':''} waiting after this one` : '';
+  $('swap').disabled = tray.length<1; $('noback').disabled = !(tray[0] && tray[1]); drawCode();
+}
+$('pick').onclick=()=>{ target=null; $('f').multiple=true; $('f').click(); }; $('cam').onclick=()=>{ target=null; $('c').click(); };
+$('f').onchange=$('c').onchange=e=>{ add(e.target.files); e.target.value=''; };
+$('swap').onclick=()=>{ const a=tray[0]??null, b=tray[1]??null; tray[0]=b; tray[1]=a; keepTray(); draw(); };
+$('noback').onclick=()=>{ tray.splice(1,0,null); keepTray(); draw(); };
+
+/* ---- style details ---- */
+const sel=$('country'); sel.append(new Option('Choose…','')); Object.keys(COUNTRIES).forEach(c=>sel.append(new Option(c,c))); sel.append(new Option('Other (type it)','*'));
+let size='', saved=ls.get('styles',[]), jobs=[];
+const country = () => sel.value==='*' ? $('other').value.trim() : sel.value;
+function prefix(c){ const k=Object.keys(COUNTRIES).find(x=>x.toLowerCase()===c.toLowerCase()); if(k) return COUNTRIES[k]; const l=c.toLowerCase().replace(/[^a-z]/g,'').toUpperCase(); if(l.length<2) return 'UNK'; const p=l.slice(0,3).padEnd(3,'X'); return Object.values(COUNTRIES).includes(p)?'X'+l.slice(0,2):p; }
+function nextNum(p){ const ns=[...saved,...jobs].map(x=>x.code||'').filter(c=>c.replace(/\d+$/,'')===p).map(c=>+c.slice(p.length)); return Math.max(0,...ns)+1; }
+function drawCode(){ const c=country(); $('otherL').hidden = sel.value!=='*'; const p=c&&prefix(c); $('code').textContent = c ? p+nextNum(p) : '—'; [...$('recent').children].forEach(b=>b.classList.toggle('on',b.textContent===sel.value)); }
+function drawRecent(){ $('recent').replaceChildren(...ls.get('recent',[]).map(c=>{ const b=document.createElement('button'); b.textContent=c; b.onclick=()=>{ sel.value=c; drawCode(); }; return b; })); }
+sel.onchange=()=>{ drawCode(); if(sel.value==='*') $('other').focus(); }; $('other').oninput=drawCode;
+$('size').onclick=e=>{ const v=e.target.dataset.v; if(!v) return; size = size===v?'':v; [...$('size').children].forEach(b=>b.classList.toggle('on',b.dataset.v===size)); };
+let saving=false;
+$('save').onclick=async()=>{
+  if (saving) return; saving=true;
+  try{
+    if (busy && tray.length<2) { say('Still reading your photos. One second.'); return; }
+    const c=country(), front=tray[0]||null, back=tray[1]||null;
+    if (!front && !back) { say('Add at least one photo first.'); return; }
+    if (!c) { say('Pick a country, or "No country shown".'); sel.focus(); return; }
+    for (const q of ['qa','qb']) if (!/^\d{0,5}$/.test($(q).value.trim())) { say('Quantity must be a whole number.'); $(q).focus(); return; }
+    say(''); const n=nextNum(prefix(c)), j={ id:uid(), code:prefix(c)+n, want:n, country:c, size, desc:$('desc').value.trim(), qtyA:$('qa').value.trim(), qtyB:$('qb').value.trim(), at:new Date().toISOString(), front, back, styleDone:false, tries:0, err:'' };
+    const tb = await getPhoto(front||back).catch(()=>null); j.thumb = tb ? await thumb(tb) : '';
+    jobs.push(j); await saveJob(j); tray.splice(0,2); keepTray();
+    if (c && sel.value!=='*') ls.set('recent',[c,...ls.get('recent',[]).filter(x=>x!==c)].slice(0,5));
+    sel.value=''; $('other').value=$('qa').value=$('qb').value=$('desc').value=''; size=''; [...$('size').children].forEach(b=>b.classList.remove('on'));
+    drawRecent(); draw(); drawList(); scrollTo(0,0); run();
+  } finally { saving=false; }
+};
+
+/* ---- background uploads ---- */
+async function call(path, opt={}){
+  const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),120000);
+  try{ const r=await fetch(API+path,{...opt,signal:ctl.signal,headers:{'X-Auth-Token':ls.get('key',''),...(opt.headers||{})}}); let d; try{ d=await r.json(); }catch(e){ throw new Error('Server gave an unreadable answer ('+r.status+')'); }
+    if(!r.ok||!d.ok){ const e=new Error(d.detail||d.error||('Error '+r.status)); e.status=r.status; throw e; } return d; }
+  catch(e){ if(e.name==='AbortError') throw new Error('Timed out'); if(e instanceof TypeError) throw new Error('No connection'); throw e; } finally { clearTimeout(t); }
+}
+const post=(p,b)=>call(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+let running=false, again=false, timer=null, state='', authBad=false;
+async function one(j){
+  if(!memOnly){ const cur=await tx('jobs','readonly',s=>s.get(j.id)); if(!cur) return; Object.assign(j,cur,{tries:j.tries,fatal:false}); }   // another open tab may have finished or advanced it
+  if (!j.styleDone){ const d=await post('/sacks/style',{id:j.id,country:j.country,want:j.want,size:j.size,desc:j.desc,qtyA:j.qtyA,qtyB:j.qtyB}); if(d.code!==j.code){ say(`${j.code} was already taken. That style is now ${d.code}. Fix the label if you wrote one.`); j.code=d.code; } j.styleDone=true; await saveJob(j); }
+  for (const side of ['front','back']){ const pid=j[side]; if(!pid) continue; const b=await getPhoto(pid);
+    if(!b){ const e=new Error(`The ${side} photo is no longer on this phone`); e.fatal=true; throw e; }
+    const key=side+'Tried', re=j[key]?1:0; j[key]=true; await saveJob(j);
+    const d=await call(`/sacks/photo?id=${j.id}&side=${side}&pid=${pid}&retry=${re}`,{method:'POST',headers:{'Content-Type':b.type||'image/jpeg'},body:b}); j[side+'Url']=d.url; j[side]=null; await saveJob(j); await delPhoto(pid); }
+}
+async function run(){
+  if(running){ again=true; return; } running=true; clearTimeout(timer);
+  const work=async()=>{ do{ again=false; let failed=false;
+    for(const j of jobs.slice()){ if(authBad) break; if(j.fatal) continue; state=`Uploading ${j.code}`; drawBar();
+      try{ await one(j); jobs=jobs.filter(x=>x!==j); saved=saved.filter(x=>x.id!==j.id); saved.push({id:j.id,code:j.code,country:j.country,size:j.size,desc:j.desc,qtyA:j.qtyA,qtyB:j.qtyB,front:j.frontUrl||'',back:j.backUrl||'',status:'Active',at:j.at});
+        const th=ls.get('thumbs',{}); th[j.id]=j.thumb; ls.set('thumbs',th); ls.set('styles',saved); await tx('jobs','readwrite',s=>s.delete(j.id)).catch(e=>console.warn(e)); }
+      catch(e){ j.err=e.message; j.tries++; if(e.status===401){ authBad=true; } if(e.fatal||[400,404,413].includes(e.status)) j.fatal=true; else failed=true; await saveJob(j); }
+      drawList(); drawBar(); }
+    if(failed&&!again&&!authBad){ const w=[5,10,20,40,60][Math.min(4,Math.max(0,...jobs.filter(j=>!j.fatal).map(j=>j.tries-1)))]; timer=setTimeout(run,w*1000); }
+  }while(again&&!authBad); };
+  try{ if(navigator.locks) await navigator.locks.request('sacks-upload',work); else await work(); } finally { running=false; state=''; drawBar(); if(again){ again=false; run(); } }
+}
+function drawBar(){ const bar=$('bar'), left=jobs.reduce((n,j)=>n+(j.front?1:0)+(j.back?1:0),0), bad=jobs.filter(j=>j.fatal), wait=jobs.filter(j=>!j.fatal&&j.err); bar.className=''; $('retry').hidden=true; let t;
+  if(!ls.get('key','')||authBad){ t='This link is not valid. Open the original link again.'+(jobs.length?' Nothing is lost.':''); bar.className='bad'; }
+  else if(!jobs.length){ t='All saved to Drive'; bar.className='ok'; }
+  else if(state) t=`${state}… ${left} photo${left===1?'':'s'} left. Keep going.`;
+  else if(bad.length){ t=`${bad.map(j=>j.code).join(', ')} did not upload: ${bad[0].err}`; bar.className='bad'; $('retry').hidden=false; }
+  else if(wait.length){ t=`${wait[0].err}. ${left} photos safe on this phone, trying again soon.`; bar.className='bad'; $('retry').hidden=false; }
+  else t=`${left} photos waiting`; $('bt').textContent=t; }
+$('retry').onclick=()=>{ jobs.forEach(j=>{ j.fatal=false; j.tries=0; }); authBad=false; run(); };
+addEventListener('online',()=>run()); document.addEventListener('visibilitychange',()=>{ if(!document.hidden && jobs.length) run(); });
+addEventListener('beforeunload',e=>{ if(busy||(memOnly&&jobs.length)) e.preventDefault(); });
+
+/* ---- list ---- */
+function drawList(){ const th=ls.get('thumbs',{}), all=[...jobs.map(j=>({...j,pending:true})),...saved.slice().sort((a,b)=>(b.at||'').localeCompare(a.at||''))].filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i);
+  const live=all.filter(x=>x.status!=='Removed'); $('lh').textContent=`Saved styles (${live.length})`;
+  $('list').replaceChildren(...all.map(x=>{ const d=document.createElement('div'); d.className='it'+(x.status==='Removed'?' gone':''); const im=new Image(); im.alt=''; const src=x.thumb||th[x.id]; if(src) im.src=src; const m=document.createElement('div'), s=document.createElement('strong'), sm=document.createElement('small'); s.textContent=x.code+(x.status==='Removed'?' (removed)':''); sm.textContent=[x.country,x.size,`A ${x.qtyA||0}, B ${x.qtyB||0}`,x.desc,x.pending?(x.err||'uploading'):''].filter(Boolean).join(' · '); m.append(s,sm);
+    if(!x.pending) for(const k of ['front','back']) if(/^https:\/\//.test(x[k]||'')){ const a=document.createElement('a'); a.href=x[k]; a.target='_blank'; a.rel='noopener'; a.textContent=k==='front'?'Front':'Back'; m.append(a,' '); }
+    d.append(im,m); if(!x.pending){ const b=document.createElement('button'); b.textContent=x.status==='Removed'?'Undo':'Remove'; b.onclick=async()=>{ b.disabled=true; const st=x.status==='Removed'?'Active':'Removed'; try{ await post('/sacks/status',{id:x.id,status:st}); const y=saved.find(q=>q.id===x.id); if(y) y.status=st; ls.set('styles',saved); }catch(e){ say('Could not change '+x.code+': '+e.message); } drawList(); }; d.append(b); } return d; })); }
+(async()=>{ try{ jobs=((await tx('jobs','readonly',s=>s.getAll()))||[]).sort((a,b)=>a.at.localeCompare(b.at)); }catch(e){ memOnly=true; say('This browser cannot store photos (private mode?). Keep this page open until uploads finish.'); }
+  drawRecent(); draw(); drawList(); drawBar(); if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+  if(!ls.get('key','')) return; run();
+  try{ const d=await call('/sacks/list'); const got=new Set(d.styles.map(x=>x.id)); saved=d.styles.concat(saved.filter(x=>!got.has(x.id)&&Date.now()-Date.parse(x.at)<120000)); ls.set('styles',saved); drawList(); drawCode(); }catch(e){ if(e.status===401){ authBad=true; drawBar(); } else say('Could not load the saved list ('+e.message+'). You can keep adding.'); } })();
+</script></body></html>
