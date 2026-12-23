@@ -4,10 +4,14 @@
 // GET  /sacks/list    -> {ok, styles:[...]}
 // POST /sacks/style   {id, country, want, size, desc, qtyA, qtyB, note, source} -> {ok, code}   (same id twice = same row)
 // POST /sacks/photo?id=..&side=front|back&pid=..&retry=0|1   (body = image bytes) -> {ok, url}  (same pid twice = same file)
+// POST /sacks/login  {pin} -> {ok, key}                    (PIN = Config row Sack_PIN; slowed down after wrong tries)
+// POST /sacks/read   {image: data URL} -> {ok, country, kind, cover, text, looks}   (free Workers AI; reads ONE side)
+// POST /sacks/swap   {id} -> {ok}                         (front and back were the wrong way round: links and file names swap)
+// GET  /sacks/img?id=..&side=front|back -> the picture
 // POST /sacks/status  {id, status:'Active'|'Removed'} -> {ok}
 //
 // Styles live in the Sheet tab Sack_Styles (made on first use); photos go to the Drive folder in Config row Sack_Photo_Folder.
-// Every call needs header X-Auth-Token = Config row Sack_Key. Every failure is returned to the page AND logged to the Debug
+// Every call except login needs header X-Auth-Token = Config row Sack_Key. Every failure is returned to the page AND logged to the Debug
 // tab (app='sacks'); the page keeps its own copy of a photo until this file confirms it is saved.
 // ─────────────────────────────────────────────────────────────────────────────
 export const TAB = 'Sack_Styles';
@@ -34,8 +38,55 @@ const clip = (v, n) => s(v).slice(0, n);
 const qty = v => { const t = s(v); if (!t) return 0; if (!/^\d{1,5}$/.test(t)) throw new Bad(400, 'bad_qty', `Quantity must be a whole number (got "${t.slice(0, 20)}")`); return parseInt(t, 10); };
 const colL = i => String.fromCharCode(65 + i);
 
+// ── reading a sack photo ────────────────────────────────────────────────────
+export const READ_MODELS = { gemma: '@cf/google/gemma-4-26b-a4b-it', mistral: '@cf/mistralai/mistral-small-3.1-24b-instruct', scout: '@cf/meta/llama-4-scout-17b-16e-instruct' };
+const READ_DEFAULT = 'mistral';
+const COUNTRY_NAMES = Object.keys(KNOWN).slice(0, -2).map(k => k.replace(/\b[a-z]/g, c => c.toUpperCase()));
+const READ_PROMPT = `This photo shows ONE side of a used burlap coffee sack. Report only what is printed on the sack. Ignore the floor, hands, folds, seams and stains.
+Reply with one JSON object and nothing else:
+{"text":"the printed words you can read, in order, up to 40 words",
+"country":"the country where the coffee was GROWN, in English, or empty",
+"why":"the printed words that show the country, or empty",
+"kind":"blank | text | logo | picture",
+"cover":0-100,
+"looks":"3 to 8 words describing the design so a person could recognise it, for example: green parrot, red letters"}
+country: use a printed country name or its usual form (Brasil is Brazil, Cafe de Colombia is Colombia, Mexico, Peru). If no country is printed, use a well known coffee region or exporter that is printed (Yirgacheffe or Sidamo is Ethiopia, Sumatra or Mandheling or Gayo or Java is Indonesia, Huehuetenango or Antigua is Guatemala, Santos is Brazil, Chiapas is Mexico, Marcala is Honduras, Huila is Colombia). Ignore the importer, the roaster and the destination port or country. If nothing printed shows it, use an empty string. Never guess from the picture.
+kind: blank = nothing printed. text = only words, numbers or lot marks. logo = words plus a small emblem, seal, stripe or border. picture = a drawing or large decorative artwork (animal, plant, mountain, person, map, big ornamental lettering).
+cover: percent of the sack side covered by artwork, not counting plain words.`;
+export function parseRead(raw) {
+  const txt = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? JSON.stringify(raw) : '';
+  const a = txt.indexOf('{'), z = txt.lastIndexOf('}'); if (a < 0 || z <= a) throw new Error('The reader gave no usable answer');
+  let o; try { o = JSON.parse(txt.slice(a, z + 1)); } catch (_) { throw new Error('The reader gave a garbled answer'); }
+  const kind = s(o.kind).toLowerCase(); if (!['blank', 'text', 'logo', 'picture'].includes(kind)) throw new Error('The reader gave an incomplete answer');
+  let c = s(o.country).toLowerCase().replace(/[^a-z ]/g, '').trim(); if (['none', 'empty', 'unknown', 'na', 'not printed', 'null'].includes(c)) c = '';
+  c = ({ brasil: 'brazil', 'republica dominicana': 'dominican republic', 'democratic republic of the congo': 'congo', 'democratic republic of congo': 'congo', 'dr congo': 'congo', 'viet nam': 'vietnam', papua: 'papua new guinea', sumatra: 'indonesia' })[c] || c;
+  const known = COUNTRY_NAMES.find(n => n.toLowerCase() === c);
+  const cover = Math.max(0, Math.min(100, parseInt(o.cover, 10) || 0));
+  return { country: known || c.replace(/\b[a-z]/g, x => x.toUpperCase()).slice(0, 40), why: clip(o.why, 120), text: clip(o.text, 400), kind, cover: kind === 'blank' ? 0 : cover, looks: clip(o.looks, 80) };
+}
+async function readSack(env, image, model) {
+  if (!env.AI) throw new Bad(503, 'reader_off', 'The photo reader is not switched on');
+  const id = READ_MODELS[model] || READ_MODELS[READ_DEFAULT];
+  let out;
+  try { out = await env.AI.run(id, { messages: [{ role: 'user', content: [{ type: 'text', text: READ_PROMPT }, { type: 'image_url', image_url: { url: image } }] }], max_tokens: 700, temperature: 0, ...(model === 'gemma' ? { chat_template_kwargs: { enable_thinking: false } } : {}) }); }
+  catch (e) { const m = String(e && e.message || e); if (/neuron|daily|allocation|4006|3036/i.test(m)) throw new Bad(429, 'reader_limit', "Today's free photo reading is used up. It starts again at 7 PM or 8 PM Eastern."); throw new Error('Photo reader: ' + m); }
+  const raw = out && (out.response !== undefined ? out.response : out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content);
+  return { ...parseRead(raw), usage: out && out.usage };
+}
+
+const tries = new Map();                               // wrong PINs per address in this Worker instance; the SACK_LOGIN_LIMIT binding backs it up
+async function login(request, env, cfg, deps) {
+  const b = await body(request), ip = s(request.headers.get('CF-Connecting-IP')) || 'unknown', now = Date.now();
+  if (!cfg.Sack_PIN || !cfg.Sack_Key) throw new Bad(503, 'not_set_up', 'Config tab has no Sack_PIN or Sack_Key row');
+  const t = (tries.get(ip) || []).filter(x => now - x < 600000);
+  const lim = env.SACK_LOGIN_LIMIT ? await env.SACK_LOGIN_LIMIT.limit({ key: ip }) : { success: true };
+  if (t.length >= 8 || !lim.success) return deps.json({ ok: false, error: 'slow_down', detail: 'Too many tries. Wait a few minutes.' }, 429);
+  if (!deps.sameToken(s(b.pin), cfg.Sack_PIN)) { t.push(now); tries.set(ip, t); return deps.json({ ok: false, error: 'wrong_pin', detail: 'Wrong PIN' }, 403); }
+  tries.delete(ip); return deps.json({ ok: true, key: cfg.Sack_Key });
+}
+
 let cfgCache = null;                                   // {at, sheet, cfg}; one minute, so a burst of photos is not a burst of Config reads
-export function _resetCache() { cfgCache = null; }
+export function _resetCache() { cfgCache = null; tries.clear(); }
 
 export async function handleSacks(request, env, deps) {
   const url = new URL(request.url);
@@ -49,8 +100,9 @@ export async function handleSacks(request, env, deps) {
     };
     if (!cfgCache || cfgCache.sheet !== env.SHEET_ID || Date.now() - cfgCache.at > 60000) cfgCache = { at: Date.now(), sheet: env.SHEET_ID, cfg: await deps.readConfig(env, token) };
     const cfg = cfgCache.cfg;
+    if (url.pathname === '/sacks/login' && request.method === 'POST') return await login(request, env, cfg, deps);
     if (!cfg.Sack_Key) { cfgCache = null; throw new Bad(503, 'not_set_up', 'Config tab has no Sack_Key row'); }
-    if (!deps.sameToken(request.headers.get('X-Auth-Token'), cfg.Sack_Key)) return deps.json({ ok: false, error: 'unauthorized', detail: 'This link is not valid. Open the page from the original link.' }, 401);
+    if (!deps.sameToken(request.headers.get('X-Auth-Token'), cfg.Sack_Key)) return deps.json({ ok: false, error: 'unauthorized', detail: 'Enter the PIN' }, 401);
 
     const route = url.pathname + ' ' + request.method;
 
@@ -118,6 +170,30 @@ export async function handleSacks(request, env, deps) {
       const put = (c, v) => deps.sheetsFetch(env, token, `${base}/values/${encodeURIComponent(`${TAB}!${colL(c)}${i + 1}:${colL(c)}${i + 1}`)}?valueInputOption=RAW`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [[v]] }) }, `link ${side} photo`);
       await put(idCol, file.id); await put(urlCol, link);   // the link goes last: a filled link means fully done
       return deps.json({ ok: true, url: link });
+    }
+
+    if (route === '/sacks/read POST') {
+      const b = await body(request);
+      if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{100,}$/.test(typeof b.image === 'string' ? b.image.slice(0, 400) : '')) throw new Bad(400, 'not_image', 'No photo to read');
+      if (b.image.length > 3000000) throw new Bad(413, 'too_big', 'Photo is too big to read');
+      return deps.json({ ok: true, ...(await readSack(env, b.image, b.model)) });
+    }
+
+    if (route === '/sacks/img GET' || route === '/sacks/swap POST') {
+      const b = request.method === 'POST' ? await body(request) : { id: url.searchParams.get('id') };
+      const rows = (await read()) || [], i = rows.findIndex((r, k) => k > 0 && r[0] === s(b.id));
+      if (i < 0) throw new Bad(404, 'no_style', 'That style is not in the sheet');
+      const r = rows[i], dt = await deps.token(env, 'https://www.googleapis.com/auth/drive');
+      if (request.method === 'GET') {
+        const f = s(r[url.searchParams.get('side') === 'back' ? COL.BackFileId : COL.FrontFileId]); if (!f) throw new Bad(404, 'no_photo', 'No photo on that side');
+        const d = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f)}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${dt}` } });
+        if (!d.ok) throw new Error(`Drive ${d.status} opening the photo`);
+        return new Response(d.body, { headers: { 'Content-Type': d.headers.get('Content-Type') || 'image/jpeg', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=86400' } });
+      }
+      const vals = [r[COL.BackPhoto], r[COL.FrontPhoto], r[COL.BackFileId], r[COL.FrontFileId]].map(s);   // FrontPhoto, BackPhoto, FrontFileId, BackFileId
+      await deps.sheetsFetch(env, token, `${base}/values/${encodeURIComponent(`${TAB}!${colL(COL.FrontPhoto)}${i + 1}:${colL(COL.BackFileId)}${i + 1}`)}?valueInputOption=RAW`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [vals] }) }, 'swap front and back');
+      for (const [f, side] of [[vals[2], 'front'], [vals[3], 'back']]) if (f) await deps.sheetsFetch(env, dt, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f)}?supportsAllDrives=true&fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: `${s(r[COL.Code])}_${side}.jpg`, appProperties: { side } }) }, 'rename photo in Drive');
+      return deps.json({ ok: true, front: vals[0], back: vals[1] });
     }
 
     if (route === '/sacks/status POST') {
