@@ -7,7 +7,8 @@
 // POST /sacks/login  {pin} -> {ok, key}                    (PIN = Config row Sack_PIN; slowed down after wrong tries)
 // POST /sacks/read   {image: data URL} -> {ok, country, kind, cover, text, looks}   (free Workers AI; reads ONE side)
 // POST /sacks/swap   {id} -> {ok}                         (front and back were the wrong way round: links and file names swap)
-// GET  /sacks/img?id=..&side=front|back -> the picture
+// POST /sacks/edit   {id, type?, qtyA?, qtyB?} -> {ok}     (only what is sent changes)
+// GET  /sacks/img?id=..&side=front|back -> the picture;  /sacks/img?f=[Drive file id][&size=thumb] skips the Sheet read, so a wall of pictures cannot use up the Sheets quota
 // POST /sacks/status  {id, status:'Active'|'Removed'} -> {ok}
 //
 // Styles live in the Sheet tab Sack_Styles (made on first use); photos go to the Drive folder in Config row Sack_Photo_Folder.
@@ -15,7 +16,8 @@
 // tab (app='sacks'); the page keeps its own copy of a photo until this file confirms it is saved.
 // ─────────────────────────────────────────────────────────────────────────────
 export const TAB = 'Sack_Styles';
-export const HEAD = ['Id', 'Code', 'Country', 'Num', 'Size', 'Description', 'QtyA', 'QtyB', 'Source', 'Note', 'FrontPhoto', 'BackPhoto', 'FrontFileId', 'BackFileId', 'Status', 'CreatedAt'];
+export const HEAD = ['Id', 'Code', 'Country', 'Num', 'Size', 'Description', 'QtyA', 'QtyB', 'Source', 'Note', 'FrontPhoto', 'BackPhoto', 'FrontFileId', 'BackFileId', 'Status', 'CreatedAt', 'Type'];
+export const TYPES = ['Jute', 'Sisal'];                // jute is the usual brown burlap; sisal is lighter, coarser, wider fibers
 const COL = Object.fromEntries(HEAD.map((h, i) => [h, i]));
 const KNOWN = { colombia: 'COL', brazil: 'BRA', ethiopia: 'ETH', guatemala: 'GUA', honduras: 'HON', peru: 'PER', mexico: 'MEX', 'costa rica': 'COS',
   nicaragua: 'NIC', 'el salvador': 'ELS', kenya: 'KEN', rwanda: 'RWA', uganda: 'UGA', tanzania: 'TAN', burundi: 'BUR', indonesia: 'INO', india: 'INA',
@@ -36,6 +38,7 @@ class Bad extends Error { constructor(status, code, msg) { super(msg); this.stat
 const s = v => String(v === undefined || v === null ? '' : v).trim();
 const clip = (v, n) => s(v).slice(0, n);
 const qty = v => { const t = s(v); if (!t) return 0; if (!/^\d{1,5}$/.test(t)) throw new Bad(400, 'bad_qty', `Quantity must be a whole number (got "${t.slice(0, 20)}")`); return parseInt(t, 10); };
+const sackType = v => { const t = s(v); if (t && !TYPES.includes(t)) throw new Bad(400, 'bad_type', 'Type must be Jute or Sisal'); return t; };
 const colL = i => String.fromCharCode(65 + i);
 
 // ── reading a sack photo ────────────────────────────────────────────────────
@@ -115,7 +118,7 @@ export async function handleSacks(request, env, deps) {
 
     if (route === '/sacks/list GET') {
       const rows = (await read()) || [];
-      return deps.json({ ok: true, styles: rows.slice(1).filter(r => r[0]).map(r => ({ id: s(r[0]), code: s(r[1]), country: s(r[2]), size: s(r[4]), desc: s(r[5]), qtyA: s(r[6]), qtyB: s(r[7]), source: s(r[8]), note: s(r[9]), front: s(r[10]), back: s(r[11]), status: s(r[14]) || 'Active', at: s(r[15]) })) });
+      return deps.json({ ok: true, styles: rows.slice(1).filter(r => r[0]).map(r => ({ id: s(r[0]), code: s(r[1]), country: s(r[2]), size: s(r[4]), desc: s(r[5]), qtyA: s(r[6]), qtyB: s(r[7]), source: s(r[8]), note: s(r[9]), front: s(r[10]), back: s(r[11]), status: s(r[14]) || 'Active', at: s(r[15]), type: s(r[COL.Type]) })) });
     }
 
     if (route === '/sacks/style POST') {
@@ -137,7 +140,7 @@ export async function handleSacks(request, env, deps) {
       let n = parseInt(b.want, 10);
       if (!(n > 0 && n < 10000) || used.has(n)) n = Math.max(0, ...[...used].filter(Number.isFinite)) + 1;
       const code = pre + n;
-      await deps.appendRow(env, token, TAB, [id, code, country, n, clip(b.size, 20), clip(b.desc, 200), qa, qb, clip(b.source, 60) || "Zeke's Coffee", clip(b.note, 500), '', '', '', '', 'Active', new Date().toISOString()], true);
+      await deps.appendRow(env, token, TAB, [id, code, country, n, clip(b.size, 20), clip(b.desc, 200), qa, qb, clip(b.source, 60) || "Zeke's Coffee", clip(b.note, 500), '', '', '', '', 'Active', new Date().toISOString(), sackType(b.type)], true);
       return deps.json({ ok: true, code });
     }
 
@@ -184,6 +187,31 @@ export async function handleSacks(request, env, deps) {
       if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{100,}$/.test(typeof b.image === 'string' ? b.image.slice(0, 400) : '')) throw new Bad(400, 'not_image', 'No photo to read');
       if (b.image.length > 3000000) throw new Bad(413, 'too_big', 'Photo is too big to read');
       return deps.json({ ok: true, ...(await readSack(env, b.image, b.model)) });
+    }
+
+    if (route === '/sacks/img GET' && url.searchParams.get('f')) {
+      const f = url.searchParams.get('f'); if (!/^[\w-]{5,80}$/.test(f)) throw new Bad(400, 'bad_file', 'Bad photo id');
+      const dt = await deps.token(env, 'https://www.googleapis.com/auth/drive'), auth = { headers: { Authorization: `Bearer ${dt}` } };
+      const meta = await deps.sheetsFetch(env, dt, `https://www.googleapis.com/drive/v3/files/${f}?supportsAllDrives=true&fields=parents,mimeType,thumbnailLink`, {}, 'find photo in Drive');
+      if (!(meta.parents || []).includes(cfg.Sack_Photo_Folder) || !/^image\//.test(meta.mimeType || '')) throw new Bad(404, 'no_photo', 'That is not a sack photo');
+      let d = null;
+      if (url.searchParams.get('size') === 'thumb' && meta.thumbnailLink) { try { d = await fetch(meta.thumbnailLink.replace(/=s\d+[^=]*$/, '=s480'), auth); } catch (e) { console.error('[sacks] small picture failed, sending the full one:', e.message); } }
+      if (!d || !d.ok) d = await fetch(`https://www.googleapis.com/drive/v3/files/${f}?alt=media&supportsAllDrives=true`, auth);
+      if (!d.ok) throw new Error(`Drive ${d.status} opening the photo`);
+      return new Response(d.body, { headers: { 'Content-Type': d.headers.get('Content-Type') || 'image/jpeg', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=86400' } });
+    }
+
+    if (route === '/sacks/edit POST') {
+      const b = await body(request), set = [];
+      if (b.type !== undefined) set.push([COL.Type, sackType(b.type)]);
+      if (b.qtyA !== undefined) set.push([COL.QtyA, qty(b.qtyA)]);
+      if (b.qtyB !== undefined) set.push([COL.QtyB, qty(b.qtyB)]);
+      if (!set.length) throw new Bad(400, 'nothing', 'Nothing to change');
+      const rows = (await read()) || [], i = rows.findIndex((r, k) => k > 0 && r[0] === s(b.id));
+      if (i < 0) throw new Bad(404, 'no_style', 'That style is not in the sheet');
+      if (s(rows[0][COL.Type]) !== 'Type') set.push([COL.Type, 'Type', 1]);    // the tab was made before this column existed
+      for (const [c, v, row] of set) await deps.sheetsFetch(env, token, `${base}/values/${encodeURIComponent(`${TAB}!${colL(c)}${row || i + 1}:${colL(c)}${row || i + 1}`)}?valueInputOption=RAW`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [[v]] }) }, 'save the change');
+      return deps.json({ ok: true });
     }
 
     if (route === '/sacks/img GET' || route === '/sacks/swap POST') {
