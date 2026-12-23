@@ -95,6 +95,35 @@ $('f').onchange=$('c').onchange=e=>{ add(e.target.files); e.target.value=''; };
 $('swap').onclick=()=>{ applied=pairKey(); const a=tray[0]??null, b=tray[1]??null; tray[0]=b; tray[1]=a; keepTray(); draw(); };
 $('noback').onclick=()=>{ tray.splice(1,0,null); keepTray(); draw(); };
 
+/* ---- reading the sack: country, and which side is the front. Reads up to 3 styles ahead. It fills in blanks and never overrides you. ---- */
+let reads = {}, reading = 0, readStop = '', applied = '', autoCountry = '', autoDesc = '';
+async function forReader(blob){   // tall phone photos: keep the hanging sack, cut the wall above and any sack lying in front below
+  const bmp=await createImageBitmap(blob), w=bmp.width, h=bmp.height, tall=h>w*1.5, y=tall?h*.14:0, ch=tall?h*.68:h, k=Math.min(1,1024/Math.max(w,ch)), c=document.createElement('canvas'); c.width=Math.round(w*k); c.height=Math.round(ch*k); c.getContext('2d').drawImage(bmp,0,y,w,ch,0,0,c.width,c.height); bmp.close(); return c.toDataURL('image/jpeg',.82); }
+function pumpReads(){
+  if (readStop || authBad || !ls.get('key','')) return;
+  for (const id of tray.slice(0,6)) { if (reading>=3) return; if (!id || reads[id]) continue; reads[id]={wait:true}; reading++;
+    (async()=>{ for (let n=0;;n++) try{ const b=await getPhoto(id); if(!b) throw new Error('photo missing'); const d=await post('/sacks/read',{image:await forReader(b)}); reads[id]=d; return; }
+      catch(e){ if (e.status===401) { reads[id]=null; authBad=true; askPin(); drawBar(); return; } if (e.code==='reader_limit'||e.code==='reader_off') { readStop=e.message; reads[id]={err:e.message}; return; } if (n>=1) { reads[id]={err:e.message}; return; } await new Promise(r=>setTimeout(r,1500)); } })().finally(()=>{ reading--; draw(); }); }
+}
+const pairKey = () => [tray[0],tray[1]].filter(Boolean).sort().join('|');
+const RANK = {blank:0,text:1,logo:2,picture:3};
+function pickCountry(rs){   // a country name printed on either side beats one worked out from a region; two different answers = ask
+  for (const set of [rs.filter(r=>r.printed), rs]) { const names=[...new Set(set.map(r=>r.country).filter(Boolean))]; if (names.length===1) return set.find(r=>r.country===names[0]); if (names.length>1) return null; } return null; }
+function applyRead(){
+  const key=pairKey(), m=$('readmsg'); if (!key) { m.textContent=''; return; } if (applied===key) return;
+  const ids=[tray[0],tray[1]].filter(Boolean), rs=ids.map(i=>reads[i]);
+  if (rs.some(r=>!r||r.wait)) { m.textContent = readStop || (ls.get('key','') ? 'Reading the sack…' : ''); if (!readStop) return; }
+  if (tray.length<2 && busy) return;
+  const good=rs.filter(r=>r&&r.kind); applied=key; let note=[];
+  if (tray[0]&&tray[1]&&good.length===2) { const [a,b]=rs, s=r=>RANK[r.kind]*1000+r.cover; if (s(b)>s(a)) { [tray[0],tray[1]]=[tray[1],tray[0]]; keepTray(); drawSlots(); note.push('Flipped, picture side is the front.'); } }
+  const hit=pickCountry(good), free=!sel.value||sel.value===autoCountry;
+  if (free) { sel.value=''; autoCountry=''; if (hit) { if ([...sel.options].some(o=>o.value===hit.country)) sel.value=hit.country; else { sel.value='*'; $('other').value=hit.country; } autoCountry=sel.value; note.push(`${hit.printed?'Read':'My guess, from'} "${(hit.why||hit.country).slice(0,40)}".`); }
+    else if (good.length===2 && good.every(r=>r.kind==='blank')) note.push('Both sides look blank. Pick the country.');
+    else note.push(good.length ? 'No clear country on it. Pick one.' : `Could not read it (${readStop||(rs.find(r=>r&&r.err)||{}).err||'no answer'}). Pick the country.`); }
+  const front=reads[tray[0]]||{}; if (!$('desc').value || $('desc').value===autoDesc) { autoDesc=front.kind&&front.kind!=='blank'?front.looks||'':''; $('desc').value=autoDesc; }
+  m.textContent=note.join(' '); drawCode();
+}
+
 /* ---- style details ---- */
 const sel=$('country'); sel.append(new Option('Choose…','')); Object.keys(COUNTRIES).forEach(c=>sel.append(new Option(c,c))); sel.append(new Option('Other (type it)','*'));
 let size='', saved=ls.get('styles',[]), jobs=[];
