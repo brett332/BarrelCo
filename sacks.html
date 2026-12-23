@@ -19,7 +19,9 @@ label{display:block;font-size:14px;font-weight:600;margin-top:8px}label>input,la
 .it{display:flex;gap:10px;align-items:center;background:#fff;border-radius:10px;padding:8px;margin:6px 0}.it img{width:52px;height:64px;object-fit:cover;border-radius:5px;background:#ddd}
 .it div{flex:1;min-width:0}.it strong{font-size:19px}.it small{display:block;color:#5c5140;overflow-wrap:anywhere}.it.gone{opacity:.5}.it a{color:#1c4e80;display:inline-block;padding:8px 8px 8px 0}
 #msg{background:#9b1c1c;color:#fff;padding:12px;border-radius:8px;margin:8px 0;font-weight:600}[hidden]{display:none!important}
+#pin{position:fixed;inset:0;background:#f4f1ea;z-index:9;padding:18vh 24px;text-align:center}#pin input{font-size:34px;width:200px;text-align:center;letter-spacing:12px;margin:14px 0}#pin button{width:200px}#pinmsg{color:#9b1c1c;font-weight:600;min-height:26px}
 </style></head><body>
+<form id="pin" hidden><h1>Sack intake</h1><label for="pinin">Enter the PIN</label><input id="pinin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"><div id="pinmsg" role="alert"></div><button class="main" id="pingo">Open</button></form>
 <h1>Sack intake</h1>
 <div id="msg" role="alert" hidden></div>
 <div class="row"><button id="pick">Add photos</button><button id="cam">Camera</button></div>
