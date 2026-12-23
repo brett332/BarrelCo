@@ -92,7 +92,7 @@ function draw(){
 }
 $('pick').onclick=()=>{ target=null; $('f').multiple=true; $('f').click(); }; $('cam').onclick=()=>{ target=null; $('c').click(); };
 $('f').onchange=$('c').onchange=e=>{ add(e.target.files); e.target.value=''; };
-$('swap').onclick=()=>{ const a=tray[0]??null, b=tray[1]??null; tray[0]=b; tray[1]=a; keepTray(); draw(); };
+$('swap').onclick=()=>{ applied=pairKey(); const a=tray[0]??null, b=tray[1]??null; tray[0]=b; tray[1]=a; keepTray(); draw(); };
 $('noback').onclick=()=>{ tray.splice(1,0,null); keepTray(); draw(); };
 
 /* ---- style details ---- */
