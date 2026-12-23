@@ -46,7 +46,7 @@ const $ = id => document.getElementById(id);
 const COUNTRIES = {'Bolivia':'BOL','Brazil':'BRA','Burundi':'BUR','Colombia':'COL','Congo':'CON','Costa Rica':'COS','Dominican Republic':'DOM','Ecuador':'ECU','El Salvador':'ELS','Ethiopia':'ETH','Guatemala':'GUA','Honduras':'HON','India':'INA','Indonesia':'INO','Kenya':'KEN','Mexico':'MEX','Nicaragua':'NIC','Panama':'PAN','Papua New Guinea':'PNG','Peru':'PER','Rwanda':'RWA','Tanzania':'TAN','Uganda':'UGA','Vietnam':'VIE','Yemen':'YEM','No country shown':'UNK','Plain, no art':'PLN'};
 const uid = () => Date.now().toString(36)+'-'+[...crypto.getRandomValues(new Uint8Array(8))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const ls = { get(k,d){ try{ return JSON.parse(localStorage.getItem('sack_'+k)) ?? d }catch(e){ return d } }, set(k,v){ try{ localStorage.setItem('sack_'+k,JSON.stringify(v)) }catch(e){ say('This phone is out of storage. Stay on this page until uploads finish.') } } };
-{ const m = /k=([\w-]+)/.exec(location.hash); if (m) { ls.set('key', m[1]); history.replaceState(null,'',location.pathname+location.search); } }
+if (location.hash) history.replaceState(null,'',location.pathname+location.search);   // the old link carried a key; the PIN replaced it
 const say = t => { $('msg').textContent = t || ''; $('msg').hidden = !t; };
 
 /* ---- phone storage: every photo is written here first and only deleted after Drive confirms it ---- */
