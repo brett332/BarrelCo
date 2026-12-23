@@ -148,6 +148,7 @@ $('save').onclick=async()=>{
     const tb = await getPhoto(front||back).catch(()=>null); j.thumb = tb ? await thumb(tb) : '';
     jobs.push(j); await saveJob(j); tray.splice(0,2); keepTray();
     if (c && sel.value!=='*') ls.set('recent',[c,...ls.get('recent',[]).filter(x=>x!==c)].slice(0,5));
+    autoCountry=autoDesc=''; for (const i of [front,back]) if (i) delete reads[i];
     sel.value=''; $('other').value=$('qa').value=$('qb').value=$('desc').value=''; size=''; [...$('size').children].forEach(b=>b.classList.remove('on'));
     drawRecent(); draw(); drawList(); scrollTo(0,0); run();
   } finally { saving=false; }
