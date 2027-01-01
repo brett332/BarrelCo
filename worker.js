@@ -25,6 +25,7 @@
 
 import { runEntryProcessors, peekEntry, readConfig } from './entry.js';
 import { handleSacks } from './sacks.js';
+import { handlePallets } from './pallets.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -83,6 +84,11 @@ async function handleRequest(request, env) {
 
     const url = new URL(request.url);
     const path = url.pathname;
+
+    // ── WINCHESTER HAULING DRIVER SIGNUP (pallets.js) ───────────────────────
+    // First on purpose: on the winchesterhauling.com address nothing below this line may answer.
+    const pallets = await handlePallets(request, env, { token: getSheetToken, sheetsFetch, appendRow, json });
+    if (pallets) return pallets;
 
     // ── ANTHROPIC PROXY (ListingForge) ──────────────────────────────────────
     if (path === '/ai') {
